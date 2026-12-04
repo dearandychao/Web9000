@@ -17,7 +17,7 @@ namespace Web9000.Pages.Admin
         [BindProperty]
         public List<int> SelectedDepartmentIds { get; set; } = new();
 
-        [BindProperty]
+        [BindProperty(SupportsGet = true)]
         public int CurrentPage { get; set; } = 1;
 
         public List<DepartmentDto> Departments { get; set; } = new();
@@ -156,7 +156,19 @@ namespace Web9000.Pages.Admin
                     return Page();
                 }
 
-                // 刪除部門（W9K_MANAGER 的關聯會自動處理）
+                // 檢查是否有被設定為管理部門
+                var managerCount = await conn.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(*) FROM [W9K_MANAGER] WHERE DEPARTMENT_ID IN @Ids",
+                    new { Ids = SelectedDepartmentIds });
+
+                if (managerCount > 0)
+                {
+                    ErrorMessage = $"無法刪除：選取的部門已被設定為 {managerCount} 筆管理部門，請先移除管理設定";
+                    await LoadDepartmentsAsync();
+                    return Page();
+                }
+
+                // 刪除部門
                 await conn.ExecuteAsync(
                     "DELETE FROM [W9K_DEPARTMENT] WHERE DEPARTMENT_ID IN @Ids",
                     new { Ids = SelectedDepartmentIds });
@@ -226,10 +238,9 @@ namespace Web9000.Pages.Admin
                     SELECT 
                         d.DEPARTMENT_ID,
                         d.DEPARTMENT_NAME,
-                        COUNT(e.EMPLOYEE_ID) AS EmployeeCount
+                        (SELECT COUNT(*) FROM [W9K_EMPLOYEE] e WHERE e.DEPARTMENT_ID = d.DEPARTMENT_ID) AS EmployeeCount,
+                        (SELECT COUNT(*) FROM [W9K_MANAGER] m WHERE m.DEPARTMENT_ID = d.DEPARTMENT_ID) AS ManagerCount
                     FROM [W9K_DEPARTMENT] d
-                    LEFT JOIN [W9K_EMPLOYEE] e ON d.DEPARTMENT_ID = e.DEPARTMENT_ID
-                    GROUP BY d.DEPARTMENT_ID, d.DEPARTMENT_NAME
                     ORDER BY d.DEPARTMENT_NAME
                     OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY";
 
@@ -238,7 +249,8 @@ namespace Web9000.Pages.Admin
                 {
                     DepartmentId = r.DEPARTMENT_ID,
                     DepartmentName = r.DEPARTMENT_NAME ?? "",
-                    EmployeeCount = r.EmployeeCount ?? 0
+                    EmployeeCount = r.EmployeeCount ?? 0,
+                    ManagerCount = r.ManagerCount ?? 0
                 }).ToList();
             }
             catch (Exception ex)
@@ -254,5 +266,6 @@ namespace Web9000.Pages.Admin
         public int DepartmentId { get; set; }
         public string DepartmentName { get; set; } = string.Empty;
         public int EmployeeCount { get; set; }
+        public int ManagerCount { get; set; }
     }
 }

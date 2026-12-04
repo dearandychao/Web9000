@@ -11,7 +11,7 @@ namespace Web9000.Pages.Records
         private readonly IDbConnectionFactory _dbFactory;
 
         [BindProperty]
-        public int? SelectedDepartmentId { get; set; }
+        public string? SelectedDepartmentId { get; set; }
 
         [BindProperty]
         public string? SelectedEmployeeNo { get; set; }
@@ -50,16 +50,29 @@ namespace Web9000.Pages.Records
             await LoadDepartmentsAsync();
 
             // 初始化時預設選擇第一個部門
-            if (!SelectedDepartmentId.HasValue && DepartmentList.Count > 1)
+            if (string.IsNullOrEmpty(SelectedDepartmentId) && DepartmentList.Count > 0)
             {
                 var firstDept = DepartmentList.FirstOrDefault(d => !string.IsNullOrEmpty(d.Value));
                 if (firstDept != null)
                 {
-                    SelectedDepartmentId = int.Parse(firstDept.Value);
+                    SelectedDepartmentId = firstDept.Value;
                 }
             }
 
             await LoadEmployeesAsync();
+
+            // 預設選擇第一個員工選項（管理者是「全部員工」，一般使用者是自己）
+            if (string.IsNullOrEmpty(SelectedEmployeeNo) && EmployeeList.Count > 0)
+            {
+                var firstEmp = EmployeeList.FirstOrDefault(e => !string.IsNullOrEmpty(e.Value));
+                if (firstEmp != null)
+                {
+                    SelectedEmployeeNo = firstEmp.Value;
+                }
+            }
+
+            // 自動執行第一次查詢
+            await ExecuteQueryAsync();
         }
 
         public async Task<IActionResult> OnPostQueryAsync()
@@ -67,123 +80,7 @@ namespace Web9000.Pages.Records
             HasSearched = true;
             await LoadDepartmentsAsync();
             await LoadEmployeesAsync();
-
-            // 驗證日期區間
-            if (DateFrom > DateTo)
-            {
-                ErrorMessage = "起始日期不可大於結束日期";
-                return Page();
-            }
-
-            try
-            {
-                using var conn = _dbFactory.GetGDTekConnection();
-                conn.Open();
-
-                var pageSize = GetPageSize();
-                var offset = (CurrentPage - 1) * pageSize;
-
-                // 建立查詢條件
-                var whereConditions = new List<string> { "1=1" };
-                var parameters = new DynamicParameters();
-
-                // 部門條件
-                if (SelectedDepartmentId.HasValue)
-                {
-                    // 從 Web9000 查詢該部門的員工編號
-                    using var web9000Conn = _dbFactory.GetWeb9000Connection();
-                    web9000Conn.Open();
-                    var employeeNos = await web9000Conn.QueryAsync<string>(
-                        "SELECT EMPLOYEE_NO FROM [W9K_EMPLOYEE] WHERE DEPARTMENT_ID = @DeptId",
-                        new { DeptId = SelectedDepartmentId.Value });
-
-                    if (employeeNos.Any())
-                    {
-                        whereConditions.Add("dl.EmployeeID IN @EmployeeNos");
-                        parameters.Add("EmployeeNos", employeeNos);
-                    }
-                    else
-                    {
-                        // 該部門沒有員工，直接返回空結果
-                        TotalRecords = 0;
-                        TotalPages = 0;
-                        Records = new List<AttendanceRecord>();
-                        return Page();
-                    }
-                }
-
-                // 員工條件
-                if (!string.IsNullOrEmpty(SelectedEmployeeNo))
-                {
-                    if (SelectedEmployeeNo != "ALL")
-                    {
-                        whereConditions.Add("dl.EmployeeID = @EmployeeNo");
-                        parameters.Add("EmployeeNo", SelectedEmployeeNo);
-                    }
-                }
-
-                // 日期條件
-                whereConditions.Add("CAST(dl.DateTime AS DATE) BETWEEN @DateFrom AND @DateTo");
-                parameters.Add("DateFrom", DateFrom.Date);
-                parameters.Add("DateTo", DateTo.Date);
-
-                var whereClause = string.Join(" AND ", whereConditions);
-
-                // 查詢總筆數
-                var countSql = $@"
-                    SELECT COUNT(*)
-                    FROM [{GDTekDbName}].[dbo].[DoorLog] dl
-                    WHERE {whereClause}";
-
-                TotalRecords = await conn.ExecuteScalarAsync<int>(countSql, parameters);
-                TotalPages = (int)Math.Ceiling(TotalRecords / (double)pageSize);
-
-                // 查詢分頁資料
-                var dataSql = $@"
-                    SELECT 
-                        dl.EmployeeID,
-                        p.Name AS EmployeeName,
-                        dl.CardNo,
-                        dl.DateTime,
-                        t.Name AS TerminalName,
-                        dl.EventAlarmCode,
-                        dl.VerificationSource,
-                        CASE dl.FKeyID
-                            WHEN 0 THEN '簽到'
-                            WHEN 1 THEN '上班'
-                            WHEN 101 THEN '下班'
-                            WHEN 201 THEN '加班起'
-                            WHEN 301 THEN '加班止'
-                            ELSE '未知'
-                        END AS FKeyDescription
-                    FROM [{GDTekDbName}].[dbo].[DoorLog] dl
-                    LEFT JOIN [{GDTekDbName}].[dbo].[Person] p ON dl.EmployeeID = p.EmployeeID
-                    LEFT JOIN [{GDTekDbName}].[dbo].[Terminal] t ON dl.TerminalID = t.TerminalID
-                    WHERE {whereClause}
-                    ORDER BY {GetOrderByClause()}
-                    OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY";
-
-                parameters.Add("Offset", offset);
-                parameters.Add("PageSize", pageSize);
-
-                var results = await conn.QueryAsync<dynamic>(dataSql, parameters);
-                Records = results.Select(r => new AttendanceRecord
-                {
-                    EmployeeId = r.EmployeeID ?? "",
-                    EmployeeName = r.EmployeeName ?? "",
-                    CardNo = r.CardNo ?? "",
-                    DateTime = r.DateTime,
-                    TerminalName = r.TerminalName ?? "",
-                    EventAlarmCode = r.EventAlarmCode ?? "",
-                    VerificationSource = r.VerificationSource ?? "",
-                    FKeyDescription = r.FKeyDescription ?? ""
-                }).ToList();
-            }
-            catch (Exception ex)
-            {
-                ErrorMessage = $"查詢發生錯誤：{ex.Message}";
-            }
-
+            await ExecuteQueryAsync();
             return Page();
         }
 
@@ -209,25 +106,41 @@ namespace Web9000.Pages.Records
                 var whereConditions = new List<string> { "1=1" };
                 var parameters = new DynamicParameters();
 
-                if (SelectedDepartmentId.HasValue)
-                {
-                    using var web9000Conn = _dbFactory.GetWeb9000Connection();
-                    web9000Conn.Open();
-                    var employeeNos = await web9000Conn.QueryAsync<string>(
-                        "SELECT EMPLOYEE_NO FROM [W9K_EMPLOYEE] WHERE DEPARTMENT_ID = @DeptId",
-                        new { DeptId = SelectedDepartmentId.Value });
+                using var web9000Conn = _dbFactory.GetWeb9000Connection();
+                web9000Conn.Open();
 
-                    if (employeeNos.Any())
-                    {
-                        whereConditions.Add("dl.EmployeeID IN @EmployeeNos");
-                        parameters.Add("EmployeeNos", employeeNos);
-                    }
+                // 員工條件優先處理（與 ExecuteQueryAsync 相同邏輯）
+                if (string.IsNullOrEmpty(SelectedEmployeeNo))
+                {
+                    // 員工選項為空，不應該匯出
+                    ErrorMessage = "請選擇要匯出的員工";
+                    await LoadDepartmentsAsync();
+                    await LoadEmployeesAsync();
+                    return Page();
                 }
-
-                if (!string.IsNullOrEmpty(SelectedEmployeeNo) && SelectedEmployeeNo != "ALL")
+                else if (SelectedEmployeeNo != "ALL")
                 {
+                    // 單一員工
                     whereConditions.Add("dl.EmployeeID = @EmployeeNo");
                     parameters.Add("EmployeeNo", SelectedEmployeeNo);
+                }
+                else
+                {
+                    // 全部員工
+                    if (!string.IsNullOrEmpty(SelectedDepartmentId) && SelectedDepartmentId != "ALL")
+                    {
+                        // 單一部門
+                        var employeeNos = await web9000Conn.QueryAsync<string>(
+                            "SELECT EMPLOYEE_NO FROM [W9K_EMPLOYEE] WHERE DEPARTMENT_ID = @DeptId",
+                            new { DeptId = int.Parse(SelectedDepartmentId) });
+
+                        if (employeeNos.Any())
+                        {
+                            whereConditions.Add("dl.EmployeeID IN @EmployeeNos");
+                            parameters.Add("EmployeeNos", employeeNos);
+                        }
+                    }
+                    // 全部部門：不加員工條件限制
                 }
 
                 whereConditions.Add("CAST(dl.DateTime AS DATE) BETWEEN @DateFrom AND @DateTo");
@@ -422,7 +335,11 @@ namespace Web9000.Pages.Records
                     Text = d.DEPARTMENT_NAME
                 }).ToList();
 
-                // 不加入 "請選擇" 選項，預設為第一個部門
+                // 管理者在最前面加入「全部部門」選項
+                if (IsAdmin && DepartmentList.Any())
+                {
+                    DepartmentList.Insert(0, new SelectListItem { Value = "ALL", Text = "全部部門" });
+                }
             }
             catch
             {
@@ -441,15 +358,17 @@ namespace Web9000.Pages.Records
 
                 if (IsAdmin)
                 {
-                    // 管理者：列出 "全體員工" + 所選部門的員工
-                    if (SelectedDepartmentId.HasValue)
+                    // 管理者：根據所選部門列出員工
+                    if (!string.IsNullOrEmpty(SelectedDepartmentId) && SelectedDepartmentId != "ALL")
                     {
+                        // 選擇特定部門
                         employees = await conn.QueryAsync<dynamic>(
                             "SELECT EMPLOYEE_NO, EMPLOYEE_NAME FROM [W9K_EMPLOYEE] WHERE DEPARTMENT_ID = @DeptId ORDER BY EMPLOYEE_NO",
-                            new { DeptId = SelectedDepartmentId.Value });
+                            new { DeptId = int.Parse(SelectedDepartmentId) });
                     }
                     else
                     {
+                        // 選擇「全部部門」或未選擇
                         employees = await conn.QueryAsync<dynamic>(
                             "SELECT EMPLOYEE_NO, EMPLOYEE_NAME FROM [W9K_EMPLOYEE] ORDER BY EMPLOYEE_NO");
                     }
@@ -458,16 +377,23 @@ namespace Web9000.Pages.Records
                 {
                     // 判斷是否為部門管理者
                     bool isDeptManager = CurrentUser.ManagedDepartmentIds.Any();
-                    bool canManageSelectedDept = SelectedDepartmentId.HasValue && 
-                                                 (CurrentUser.ManagedDepartmentIds.Contains(SelectedDepartmentId.Value) || 
-                                                  CurrentUser.DepartmentId == SelectedDepartmentId.Value);
+                    
+                    int? selectedDeptIdInt = null;
+                    if (!string.IsNullOrEmpty(SelectedDepartmentId) && SelectedDepartmentId != "ALL")
+                    {
+                        selectedDeptIdInt = int.Parse(SelectedDepartmentId);
+                    }
+                    
+                    bool canManageSelectedDept = selectedDeptIdInt.HasValue && 
+                                                 (CurrentUser.ManagedDepartmentIds.Contains(selectedDeptIdInt.Value) || 
+                                                  CurrentUser.DepartmentId == selectedDeptIdInt.Value);
 
                     if (isDeptManager && canManageSelectedDept)
                     {
                         // 部門管理者：列出 "全體員工" + 所選部門的員工
                         employees = await conn.QueryAsync<dynamic>(
                             "SELECT EMPLOYEE_NO, EMPLOYEE_NAME FROM [W9K_EMPLOYEE] WHERE DEPARTMENT_ID = @DeptId ORDER BY EMPLOYEE_NO",
-                            new { DeptId = SelectedDepartmentId.Value });
+                            new { DeptId = selectedDeptIdInt.Value });
                     }
                     else
                     {
@@ -497,6 +423,141 @@ namespace Web9000.Pages.Records
             catch
             {
                 EmployeeList = new List<SelectListItem> { new SelectListItem { Value = "ALL", Text = "全體員工" } };
+            }
+        }
+
+        private async Task ExecuteQueryAsync()
+        {
+            HasSearched = true;
+
+            // 驗證日期區間
+            if (DateFrom > DateTo)
+            {
+                ErrorMessage = "起始日期不可大於結束日期";
+                return;
+            }
+
+            try
+            {
+                using var conn = _dbFactory.GetGDTekConnection();
+                conn.Open();
+
+                var pageSize = GetPageSize();
+                var offset = (CurrentPage - 1) * pageSize;
+
+                // 建立查詢條件
+                var whereConditions = new List<string> { "1=1" };
+                var parameters = new DynamicParameters();
+
+                using var web9000Conn = _dbFactory.GetWeb9000Connection();
+                web9000Conn.Open();
+
+                // 員工條件優先處理
+                if (string.IsNullOrEmpty(SelectedEmployeeNo))
+                {
+                    // 情況 1: 員工選項為空，不應該列出資料
+                    TotalRecords = 0;
+                    TotalPages = 0;
+                    Records = new List<AttendanceRecord>();
+                    return;
+                }
+                else if (SelectedEmployeeNo != "ALL")
+                {
+                    // 情況 2: 單一員工，列出該使用者資料
+                    whereConditions.Add("dl.EmployeeID = @EmployeeNo");
+                    parameters.Add("EmployeeNo", SelectedEmployeeNo);
+                }
+                else
+                {
+                    // 情況 3: 全部員工
+                    if (string.IsNullOrEmpty(SelectedDepartmentId) || SelectedDepartmentId == "ALL")
+                    {
+                        // 3.1: 全部部門，列出所有員工資料
+                        // 不加入員工/部門條件限制（只有日期條件）
+                    }
+                    else
+                    {
+                        // 3.2: 單一部門，列出該部門員工資料
+                        var employeeNos = await web9000Conn.QueryAsync<string>(
+                            "SELECT EMPLOYEE_NO FROM [W9K_EMPLOYEE] WHERE DEPARTMENT_ID = @DeptId",
+                            new { DeptId = int.Parse(SelectedDepartmentId) });
+
+                        if (employeeNos.Any())
+                        {
+                            whereConditions.Add("dl.EmployeeID IN @EmployeeNos");
+                            parameters.Add("EmployeeNos", employeeNos);
+                        }
+                        else
+                        {
+                            // 該部門沒有員工，直接返回空結果
+                            TotalRecords = 0;
+                            TotalPages = 0;
+                            Records = new List<AttendanceRecord>();
+                            return;
+                        }
+                    }
+                }
+
+                // 日期條件
+                whereConditions.Add("CAST(dl.DateTime AS DATE) BETWEEN @DateFrom AND @DateTo");
+                parameters.Add("DateFrom", DateFrom.Date);
+                parameters.Add("DateTo", DateTo.Date);
+
+                var whereClause = string.Join(" AND ", whereConditions);
+
+                // 查詢總筆數
+                var countSql = $@"
+                    SELECT COUNT(*)
+                    FROM [{GDTekDbName}].[dbo].[DoorLog] dl
+                    WHERE {whereClause}";
+
+                TotalRecords = await conn.ExecuteScalarAsync<int>(countSql, parameters);
+                TotalPages = (int)Math.Ceiling(TotalRecords / (double)pageSize);
+
+                // 查詢分頁資料
+                var dataSql = $@"
+                    SELECT 
+                        dl.EmployeeID,
+                        p.Name AS EmployeeName,
+                        dl.CardNo,
+                        dl.DateTime,
+                        t.Name AS TerminalName,
+                        dl.EventAlarmCode,
+                        dl.VerificationSource,
+                        CASE dl.FKeyID
+                            WHEN 0 THEN '簽到'
+                            WHEN 1 THEN '上班'
+                            WHEN 101 THEN '下班'
+                            WHEN 201 THEN '加班起'
+                            WHEN 301 THEN '加班止'
+                            ELSE '未知'
+                        END AS FKeyDescription
+                    FROM [{GDTekDbName}].[dbo].[DoorLog] dl
+                    LEFT JOIN [{GDTekDbName}].[dbo].[Person] p ON dl.EmployeeID = p.EmployeeID
+                    LEFT JOIN [{GDTekDbName}].[dbo].[Terminal] t ON dl.TerminalID = t.TerminalID
+                    WHERE {whereClause}
+                    ORDER BY {GetOrderByClause()}
+                    OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY";
+
+                parameters.Add("Offset", offset);
+                parameters.Add("PageSize", pageSize);
+
+                var results = await conn.QueryAsync<dynamic>(dataSql, parameters);
+                Records = results.Select(r => new AttendanceRecord
+                {
+                    EmployeeId = r.EmployeeID ?? "",
+                    EmployeeName = r.EmployeeName ?? "",
+                    CardNo = r.CardNo ?? "",
+                    DateTime = r.DateTime,
+                    TerminalName = r.TerminalName ?? "",
+                    EventAlarmCode = r.EventAlarmCode ?? "",
+                    VerificationSource = r.VerificationSource ?? "",
+                    FKeyDescription = r.FKeyDescription ?? ""
+                }).ToList();
+            }
+            catch (Exception ex)
+            {
+                ErrorMessage = $"查詢發生錯誤：{ex.Message}";
             }
         }
 

@@ -15,7 +15,7 @@ namespace Web9000.Pages.Admin
         [BindProperty]
         public int? SelectedUserId { get; set; }
 
-        [BindProperty]
+        [BindProperty(SupportsGet = true)]
         public string SearchKeyword { get; set; } = string.Empty;
 
         [BindProperty]
@@ -24,7 +24,7 @@ namespace Web9000.Pages.Admin
         [BindProperty]
         public List<int> SelectedUserIds { get; set; } = new();
 
-        [BindProperty]
+        [BindProperty(SupportsGet = true)]
         public int CurrentPage { get; set; } = 1;
 
         public List<SelectListItem> DepartmentList { get; set; } = new();

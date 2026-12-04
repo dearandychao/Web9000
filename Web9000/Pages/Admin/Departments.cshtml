@@ -96,6 +96,7 @@
                                 </th>
                                 <th>部門名稱</th>
                                 <th>員工人數</th>
+                                <th>管理人數</th>
                                 <th width="120">操作</th>
                             </tr>
                         </thead>
@@ -114,6 +115,16 @@
                                         @if (dept.EmployeeCount > 0)
                                         {
                                             <span class="badge bg-info">@dept.EmployeeCount 人</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="text-muted">0 人</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        @if (dept.ManagerCount > 0)
+                                        {
+                                            <span class="badge bg-warning text-dark">@dept.ManagerCount 人</span>
                                         }
                                         else
                                         {
@@ -235,7 +246,7 @@ else
                 return;
             }
 
-            if (!confirm(`確定要刪除選取的 ${checkboxes.length} 個部門嗎？\n※ 注意：有員工隸屬的部門無法刪除`)) {
+            if (!confirm(`確定要刪除選取的 ${checkboxes.length} 個部門嗎？\n※ 注意：有員工隸屬或已設定管理的部門無法刪除`)) {
                 return;
             }
 
